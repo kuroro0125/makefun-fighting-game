@@ -43,6 +43,11 @@ const EmberGame = (function () {
       def, slot, x, y: GROUND, vx: 0, vy: 0, facing: slot === 0 ? 1 : -1,
       hp: def.hp, state: 'idle', stateTimer: 0, attack: null, hitDone: false,
       specialCooldown: 0, flash: 0, onGround: true, buffer: [],
+      combo: 0, comboTimer: 0, ghostHp: def.hp, ghostDelay: 0,
+      // Per-side palette tint (mirror-match readability): P2 wears a
+      // hot-pink accent instead of the fighter's own, so two identical
+      // fighters are always distinguishable.
+      tint: slot === 1 ? '#ff5a8a' : null,
     };
   }
 
@@ -67,7 +72,8 @@ const EmberGame = (function () {
     for (const f of fighters) {
       f.y = GROUND; f.vx = 0; f.vy = 0; f.hp = f.def.hp;
       f.state = 'idle'; f.attack = null; f.specialCooldown = 0; f.flash = 0;
-      f.buffer = [];
+      f.buffer = []; f.combo = 0; f.comboTimer = 0;
+      f.ghostHp = f.def.hp; f.ghostDelay = 0;
     }
     projectiles = []; sparks = [];
     timer = ROUND_TIME;
@@ -103,25 +109,37 @@ const EmberGame = (function () {
   }
 
   // Input buffer: presses made while a fighter is busy (hitstun, blockstun,
-  // attack recovery, round intro, hitstop) are held for BUFFER_FRAMES and
-  // fired the moment the fighter is free, instead of being dropped.
+  // attack recovery, round intro, hitstop) are held and fired the moment
+  // the fighter is free, instead of being dropped. The 8-frame window only
+  // ticks down on frames where the fighter is actually free, so a press
+  // made early in hitstun or the intro keeps its full window until the
+  // fighter can act. An entry is only consumed when its action fires — one
+  // that cannot start (special on cooldown, jump in the air) stays queued
+  // until its window runs out.
   function bufferInput(f, input) {
     for (const a of ['jump', 'attack', 'special']) {
       if (input[a]) {
         f.buffer = f.buffer.filter((e) => e.action !== a);
-        f.buffer.push({ action: a, until: frameNo + BUFFER_FRAMES });
+        f.buffer.push({ action: a, ttl: BUFFER_FRAMES });
       }
     }
   }
 
-  function consumeBuffer(f) {
-    const out = { jump: false, attack: false, special: false };
-    f.buffer = f.buffer.filter((e) => {
-      if (e.until < frameNo) return false;
-      out[e.action] = true;
-      return false;
-    });
-    return out;
+  // Combo counter: consecutive hits landing within the link window. The
+  // window (45f) comfortably covers a jab linking into a second jab or a
+  // special; it resets when it runs out without another hit.
+  function registerHit(slot) {
+    const f = fighters[slot];
+    if (!f) return;
+    f.combo = f.comboTimer > 0 ? f.combo + 1 : 1;
+    f.comboTimer = 45;
+  }
+
+  // Real KO slow-mo: while koSlow runs, the whole fight clock (fighter
+  // bob, clouds, sun) and the spark / float decay run at 0.35x, so the KO
+  // visibly stretches instead of only stretching the banner timer.
+  function koTimeScale() {
+    return state === 'roundEnd' && koSlow > 0 ? 0.35 : 1;
   }
 
   function startAttack(f, kind) {
@@ -165,6 +183,7 @@ const EmberGame = (function () {
       def.stateTimer = d.hitstun;
       def.vx = att.facing * (5.5 / def.def.weight);
       def.flash = 8;
+      registerHit(att.slot);
       const kind = effect || (att.def ? effectKind(att) : 'wisp');
       if (kind === 'shock') addSpark(def.x, GROUND, '#ff5a3c', 40, 'shock');
       else addSpark(hx, def.y - 62, '#ffe066', 30, kind);
@@ -174,6 +193,8 @@ const EmberGame = (function () {
       if (att.attack && att.attack.specKind === 'slam') SoundFX.slam();
       else SoundFX.hit(att.attack && att.attack.kind === 'special');
     }
+    // The ghost health bar waits a beat, then drains toward the new value.
+    if (def.hp < def.ghostHp) def.ghostDelay = 20;
     if (def.hp <= 0) endRound(att.slot);
   }
 
@@ -185,20 +206,47 @@ const EmberGame = (function () {
 
   // Fire whatever the input buffer holds (jump / attack / special), the
   // same way whether the fighter was walking or blocking: an action
-  // pressed while holding block fires instead of being swallowed.
+  // pressed while holding block fires instead of being swallowed. Each
+  // call here is one free frame (updateFighter only calls this while the
+  // fighter is not busy and the intro is over), so the 8-frame window
+  // ticks only while the fighter can act — never during hitstun or the
+  // intro. An entry is consumed only when its action actually fires.
   function fireBuffered(f) {
-    const buf = consumeBuffer(f);
-    if (buf.jump && f.onGround) {
-      f.vy = -f.def.jump; f.onGround = false; f.state = 'jump';
-      SoundFX.jump();
-    }
-    if (buf.attack && f.onGround) startAttack(f, 'light');
-    else if (buf.special && f.onGround && f.specialCooldown <= 0) startAttack(f, 'special');
+    for (const e of f.buffer) e.ttl--;
+    f.buffer = f.buffer.filter((e) => e.ttl >= 0);
+    const tryFire = (action) => {
+      const i = f.buffer.findIndex((e) => e.action === action);
+      if (i < 0) return false;
+      if (action === 'jump') {
+        if (!f.onGround) return false;
+        f.vy = -f.def.jump; f.onGround = false; f.state = 'jump';
+        SoundFX.jump();
+      } else if (action === 'attack') {
+        if (!f.onGround) return false;
+        startAttack(f, 'light');
+      } else {
+        if (!f.onGround || f.specialCooldown > 0) return false;
+        startAttack(f, 'special');
+      }
+      f.buffer.splice(i, 1);
+      return true;
+    };
+    tryFire('jump');
+    // A jump just fired leaves the fighter airborne, so an attack or a
+    // special only fires while still grounded.
+    if (f.onGround) { if (!tryFire('attack')) tryFire('special'); }
   }
 
   function updateFighter(f, foe, input) {
     if (f.flash > 0) f.flash--;
     if (f.specialCooldown > 0) f.specialCooldown--;
+    if (f.comboTimer > 0) { f.comboTimer--; if (f.comboTimer === 0) f.combo = 0; }
+    // Ghost health: the pale bar behind the real one waits a beat after
+    // damage, then drains toward the real value instead of snapping.
+    if (f.hp < f.ghostHp) {
+      if (f.ghostDelay > 0) f.ghostDelay--;
+      else f.ghostHp = Math.max(f.hp, f.ghostHp - 0.6);
+    } else if (f.hp > f.ghostHp) f.ghostHp = f.hp;
     if (f.state === 'hit' || f.state === 'blockstun') {
       f.stateTimer--;
       if (f.stateTimer <= 0) f.state = 'idle';
@@ -367,11 +415,14 @@ const EmberGame = (function () {
   }
 
   function updateRoundEnd() {
+    const ts = koTimeScale();
     if (koSlow > 0) { koSlow--; endTimer -= 0.5; }
     else endTimer--;
-    if (shake > 0) shake *= 0.9;
-    for (const s of sparks) s.life--;
+    if (shake > 0) shake *= 1 - 0.1 * ts;
+    for (const s of sparks) s.life -= ts;
     sparks = sparks.filter((s) => s.life > 0);
+    for (const fl of floats) { fl.life -= ts; fl.y -= ts; }
+    floats = floats.filter((f) => f.life > 0);
     if (endTimer <= 0) {
       if (drawn) {
         startRound();
@@ -391,6 +442,32 @@ const EmberGame = (function () {
     }
   }
 
+  // P1/P2 tag above a fighter's head (mirror-match readability): teal for
+  // P1, orange for P2, drawn during the fight and on the result screen so
+  // two identical fighters are never confused.
+  function drawSideMarker(ctx, f) {
+    const top = f.state === 'fallen' ? 30 * (f.scale || 1) : f.def.height;
+    const x = f.x, y = f.y - top - 26;
+    const label = f.slot === 0 ? 'P1' : 'P2';
+    const color = f.slot === 0 ? '#2fd4c4' : '#ff7a3c';
+    ctx.save();
+    ctx.font = 'bold 14px "Trebuchet MS", sans-serif';
+    const w = ctx.measureText(label).width + 16;
+    const r = 9;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x - w / 2 + r, y - 10);
+    ctx.arcTo(x + w / 2, y - 10, x + w / 2, y + 10, r);
+    ctx.arcTo(x + w / 2, y + 10, x - w / 2, y + 10, r);
+    ctx.arcTo(x - w / 2, y + 10, x - w / 2, y - 10, r);
+    ctx.arcTo(x - w / 2, y - 10, x + w / 2, y - 10, r);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#1a0e14';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, x, y + 5);
+    ctx.restore();
+  }
+
   function draw() {
     const sx = shake > 0.5 ? (Math.random() - 0.5) * shake : 0;
     const sy = shake > 0.5 ? (Math.random() - 0.5) * shake : 0;
@@ -408,15 +485,19 @@ const EmberGame = (function () {
       Renderer.drawStage(ctx, time, 0, 0, midX);
       if (fighters.length === 2) {
         if (state === 'matchEnd') {
-          // Re-centre both fighters well clear of the buttons and the
-          // restart line: winner left, loser right, both on the floor.
-          const wF = Object.assign({}, fighters[winner], { x: 160, facing: 1, state: 'idle', flash: 0 });
-          const lF = Object.assign({}, fighters[1 - winner], { x: 800, facing: -1, state: 'fallen', flash: 0 });
+          // Winner celebrates (raised weapon, small bounce); the fallen
+          // loser is bigger, brighter, with circling dizzy stars.
+          const wF = Object.assign({}, fighters[winner], { x: 160, facing: 1, state: 'victory', flash: 0 });
+          const lF = Object.assign({}, fighters[1 - winner], { x: 800, facing: -1, state: 'fallen', flash: 0, scale: 1.3, bigFall: true });
           Renderer.drawFighter(ctx, wF, time);
+          drawSideMarker(ctx, wF);
           Renderer.drawFighter(ctx, lF, time);
+          drawSideMarker(ctx, lF);
         } else {
           Renderer.drawFighter(ctx, fighters[0], time);
+          drawSideMarker(ctx, fighters[0]);
           Renderer.drawFighter(ctx, fighters[1], time);
+          drawSideMarker(ctx, fighters[1]);
         }
         Renderer.drawProjectiles(ctx, projectiles);
         Renderer.drawEffects(ctx, sparks, floats);
@@ -484,7 +565,9 @@ const EmberGame = (function () {
 
   function update() {
     frameNo++;
-    time += 16;
+    // The fight clock runs at 0.35x during the KO slow-mo (see
+    // koTimeScale), so the KO visibly stretches.
+    time += 16 * koTimeScale();
     // Touch buttons only drive the fight: hide them on title / select /
     // victory, where they sit visible-but-dead.
     const touchEl = document.getElementById('touch');
@@ -508,10 +591,15 @@ const EmberGame = (function () {
       if (Input.anyPressed(['Digit3', 'Numpad3'])) cycleDifficulty();
       if (Input.wasPressed(0, 'left')) selCursor[0] = (selCursor[0] + 2) % 3;
       if (Input.wasPressed(0, 'right')) selCursor[0] = (selCursor[0] + 1) % 3;
-      if (Input.wasPressed(1, 'left')) selCursor[1] = (selCursor[1] + 2) % 3;
-      if (Input.wasPressed(1, 'right')) selCursor[1] = (selCursor[1] + 1) % 3;
       if (Input.wasPressed(0, 'attack')) lockSelectPlayer(0);
-      if (Input.wasPressed(1, 'attack')) lockSelectPlayer(1);
+      // In CPU mode there is no P2: the CPU is picked randomly once P1
+      // locks, so P2's cursor keys and lock key do nothing here (and the
+      // P2 cursor is never drawn — see drawSelect).
+      if (mode !== 'cpu') {
+        if (Input.wasPressed(1, 'left')) selCursor[1] = (selCursor[1] + 2) % 3;
+        if (Input.wasPressed(1, 'right')) selCursor[1] = (selCursor[1] + 1) % 3;
+        if (Input.wasPressed(1, 'attack')) lockSelectPlayer(1);
+      }
       if (mode === 'cpu' && selLocked[0] && !selLocked[1]) {
         sel[1] = Math.floor(Math.random() * 3);
         selLocked[1] = true;

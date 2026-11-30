@@ -49,6 +49,14 @@ const EmberGame = (function () {
     state = 'fight';
   }
 
+  // RESTART MATCH: start a fresh best-of-3 from the match-end screen.
+  // Called by the PLAY AGAIN button, the R key, and Enter.
+  function restartMatch() {
+    selLocked = [false, false];
+    startMatch();
+    SoundFX.select();
+  }
+
   function startRound() {
     fighters[0].x = 300; fighters[1].x = 660;
     for (const f of fighters) {
@@ -418,9 +426,21 @@ const EmberGame = (function () {
       if (state === 'matchEnd') {
         ctx.fillStyle = 'rgba(10,5,8,0.55)';
         ctx.fillRect(0, 0, W, H);
-        Renderer.centerText(ctx, fighters[winner].def.name + ' WINS!', 230, 72, '#ffe066', true);
-        Renderer.centerText(ctx, 'Final score  ' + wins[0] + ' — ' + wins[1], 290, 26, '#ffe9c9', false);
-        Renderer.centerText(ctx, 'Press ENTER for a rematch · ESC for the title screen', 350, 20, '#c9a37e', false);
+        Renderer.centerText(ctx, 'VICTORY — ' + fighters[winner].def.name + ' WINS!', 190, 72, '#ffe066', true);
+        Renderer.centerText(ctx, 'Final score  ' + wins[0] + ' — ' + wins[1], 250, 26, '#ffe9c9', false);
+        // PLAY AGAIN button (clickable; also R key / Enter). Geometry is
+        // shared with the canvas click handler in start().
+        const bx = W / 2 - 130, by = 300, bw = 260, bh = 58;
+        ctx.fillStyle = '#ffe066';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = '#1a0e14';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
+        ctx.fillStyle = '#1a0e14';
+        ctx.fillText('PLAY AGAIN', W / 2, by + 39);
+        Renderer.centerText(ctx, 'R — RESTART MATCH  ·  ENTER rematch  ·  ESC title', 400, 20, '#c9a37e', false);
       }
     }
     if (paused && state === 'fight') {
@@ -465,7 +485,7 @@ const EmberGame = (function () {
     } else if (state === 'roundEnd') {
       updateRoundEnd();
     } else if (state === 'matchEnd') {
-      if (Input.anyPressed(['Enter', 'NumpadEnter'])) { selLocked = [false, false]; startMatch(); }
+      if (Input.anyPressed(['Enter', 'NumpadEnter', 'KeyR'])) restartMatch();
     }
   }
 
@@ -501,17 +521,34 @@ const EmberGame = (function () {
         floats[0].life = 9999;
         frozen = true; // hold this exact frame for the screenshot
       } else {
+        // Stage a genuine match-end: play the real round flow twice so the
+        // HUD is consistent — ROUND 2, clock run down from 60, score 2–0.
+        endRound(0); // round 1 KO: wins [1,0], state roundEnd
+        round = 2;
+        startRound(); // round 2: fresh HP, timer back to 60
+        state = 'fight';
+        timer = 32 * 60; // final round ended with 32 seconds left on the clock
+        fighters[0].hp = 61; // winner took hits in round 2, like a real fight
         fighters[1].hp = 0;
-        endRound(0);
+        endRound(0); // round 2 KO: wins [2,0]
         state = 'matchEnd';
-        wins = [2, 0];
-        winner = 0;
+        endTimer = 0;
       }
     }
   }
 
   function start() {
     Input.bindTouch();
+    // Clicking the PLAY AGAIN button on the match-end screen restarts.
+    // Button rect mirrors the one drawn in draw(): x 350..610, y 300..358
+    // in the 960x540 canvas space.
+    canvas.addEventListener('click', (e) => {
+      if (state !== 'matchEnd') return;
+      const r = canvas.getBoundingClientRect();
+      const cx = (e.clientX - r.left) * (W / r.width);
+      const cy = (e.clientY - r.top) * (H / r.height);
+      if (cx >= W / 2 - 130 && cx <= W / 2 + 130 && cy >= 300 && cy <= 358) restartMatch();
+    });
     applyShotParam();
     requestAnimationFrame(loop);
   }
@@ -523,7 +560,7 @@ const EmberGame = (function () {
     get wins() { return wins; },
     get timer() { return timer; },
     get mode() { return mode; },
-    startMatch, endRound,
+    startMatch, endRound, restartMatch,
   };
 
   return { start };

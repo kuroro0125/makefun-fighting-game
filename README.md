@@ -23,6 +23,9 @@ Open `game/index.html` (or serve `game/` with any static server) and press
 On phones, on-screen touch buttons drive Player 1: tap a row on the title
 screen to choose the mode, tap a fighter and LOCK on the select screen,
 then fight with the buttons below the arena (◀ ▶ jump, ATK, SPC, BLK).
+On the victory screen, PLAY AGAIN rematches with the same fighters (R key)
+or CHANGE FIGHTER returns to character select (C key). The ♪ / II buttons
+at the top right mute and pause — phones have no M / P keys.
 
 ## Fighters
 
@@ -33,17 +36,20 @@ then fight with the buttons below the arena (◀ ▶ jump, ATK, SPC, BLK).
 ## Rules
 
 Best of 3 rounds, 60 seconds a round. Light attacks differ per fighter —
-Kira 5/4/8, Bruno 9/5/16, Vex 6/5/12 (startup/active/recovery frames) — with
+Kira 5/4/8, Bruno 9/5/12, Vex 6/5/12 (startup/active/recovery frames) — with
 distinct reach, damage and hitstun, so a jab links into a second jab or a
 special. Specials have cooldowns (Kira 5s, Vex 6s, Bruno 7s) shown as a bar
-under each health bar. Blocking stops most damage (1 chip), hits cause
+under each health bar. Blocking stops most damage (small chip) — but chip
+damage can finish you, so turtling at low health loses. Hits cause
 hitstun, knockback, hitstop and screen shake, and a round ends by KO or by
 the timer, with the higher health winning; equal health at the bell is a
 drawn round and is replayed. Inputs pressed during stun, recovery or the
-round intro are buffered for 8 frames instead of being dropped.
+round intro are buffered for 8 frames instead of being dropped — including
+inputs pressed while holding block, which fire when the fighter is free.
 Single-player mode plays against a CPU opponent (easy / normal / hard —
-press 3 on the title screen to change) that approaches, strikes, blocks
-and jumps.
+press 3 on the title or select screen to change; the select-screen choice
+takes effect immediately) that approaches, strikes, blocks
+and jumps. A quiet bass/arpeggio music bed loops under the fight.
 
 ## Tech
 

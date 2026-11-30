@@ -126,16 +126,30 @@ const Renderer = (function () {
     ctx.fill();
 
     if (isFallen) {
-      // Lying flat on the floor, head toward the winner.
-      ctx.rotate(0.06);
-      ctx.fillStyle = dark;
-      ctx.fillRect(-h * 0.45, -16, h * 0.9, 15);
+      // Lying flat on the floor, head toward the winner (+x in facing
+      // space): two legs, torso, a flopped arm, head with headband and a
+      // dizzy star — a recognisable body, not a grey bar.
+      ctx.rotate(0.05);
+      ctx.fillStyle = dark; // legs, stretched out
+      ctx.fillRect(-h * 0.74, -13, h * 0.36, 7);
+      ctx.fillRect(-h * 0.74, -4, h * 0.36, 7);
+      ctx.fillStyle = body; // torso
+      ctx.fillRect(-h * 0.40, -16, h * 0.74, 16);
+      ctx.fillStyle = def.accent; // belt
+      ctx.fillRect(-h * 0.40, -6, h * 0.74, 4);
+      ctx.fillStyle = dark; // arm flopped up from the chest
+      ctx.fillRect(h * 0.02, -28, 7, 14);
       ctx.fillStyle = body;
-      ctx.beginPath(); ctx.arc(h * 0.48, -8, 13, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = def.accent;
-      ctx.fillRect(h * 0.48 - 13, -20, 26, 5);
-      ctx.fillStyle = dark;
-      ctx.fillRect(-h * 0.45 - 6, -14, 10, 12);
+      ctx.beginPath(); ctx.arc(h * 0.05, -30, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = body; // head
+      ctx.beginPath(); ctx.arc(h * 0.44, -8, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = def.accent; // headband
+      ctx.fillRect(h * 0.44 - 13, -20, 26, 5);
+      ctx.fillStyle = '#1a0e14'; // closed eye
+      ctx.fillRect(h * 0.44 - 2, -11, 8, 2);
+      ctx.fillStyle = '#ffe066'; // dizzy star above the head
+      ctx.beginPath();
+      ctx.arc(h * 0.44 + 2, -28, 4, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
       return;
     }
@@ -386,14 +400,23 @@ const Renderer = (function () {
     ctx.globalAlpha = 1;
     ctx.textAlign = 'center';
     for (const fl of floats) {
-      ctx.globalAlpha = Math.max(0, fl.life / 40);
+      // Full opacity for the first ~25 frames, then a fast fade; a small
+      // scale-pop on spawn; a thicker dark outline so the number reads
+      // against the bright sun and mountains.
+      const age = (fl.maxLife || 40) - fl.life;
+      const scale = age < 6 ? 1 + 0.35 * (1 - age / 6) : 1;
+      ctx.save();
+      ctx.translate(fl.x, fl.y);
+      ctx.scale(scale, scale);
+      ctx.globalAlpha = fl.life > 15 ? 1 : Math.max(0, fl.life / 15);
       ctx.font = 'bold 28px "Trebuchet MS", sans-serif';
-      ctx.lineWidth = 6;
+      ctx.lineWidth = 9;
       ctx.lineJoin = 'round';
       ctx.strokeStyle = '#1a0e14';
-      ctx.strokeText(fl.text, fl.x, fl.y);
+      ctx.strokeText(fl.text, 0, 0);
       ctx.fillStyle = fl.color;
-      ctx.fillText(fl.text, fl.x, fl.y);
+      ctx.fillText(fl.text, 0, 0);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }

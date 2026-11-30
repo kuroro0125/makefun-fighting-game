@@ -5,7 +5,7 @@
 # Ember Clash — Two-Player Fighting Game
 
 A complete, original two-player fighting game that runs offline in a desktop
-browser from static files. Two fighters, one keyboard, one sunset dojo.
+browser from static files. Three fighters, one keyboard, one sunset dojo.
 
 ## Play
 
@@ -58,8 +58,8 @@ job: `src/fighters.js` (roster + frame data), `src/game.js` (states, physics,
 combat, rounds), `src/render.js` (stage, fighters, effects, HUD),
 `src/screens.js` (title, select, help, match-end screens), `src/input.js`
 (keyboard + touch), `src/ai.js` (CPU opponent), `src/audio.js`
-(synthesised WebAudio impacts). No network requests; all art is drawn in
-code and all sounds are synthesised.
+(synthesised WebAudio impacts), `src/main.js` (boot + touch controls).
+No network requests; all art is drawn in code and all sounds are synthesised.
 
 ## Entry
 

@@ -20,7 +20,9 @@ Open `game/index.html` (or serve `game/` with any static server) and press
 | Special | G | L |
 | Block | hold away from opponent | hold away from opponent |
 
-On phones, on-screen touch buttons drive Player 1.
+On phones, on-screen touch buttons drive Player 1: tap a row on the title
+screen to choose the mode, tap a fighter and LOCK on the select screen,
+then fight with the buttons below the arena (◀ ▶ jump, ATK, SPC, BLK).
 
 ## Fighters
 
@@ -30,17 +32,25 @@ On phones, on-screen touch buttons drive Player 1.
 
 ## Rules
 
-Best of 3 rounds, 60 seconds a round. Punches have distinct reach and
-recovery, specials have cooldowns, blocking stops most damage (1 chip),
-hits cause hitstun, knockback, hitstop and screen shake, and a round ends
-by KO or by the timer, with the higher health winning. Single-player mode
-plays against a CPU opponent that approaches, strikes, blocks and jumps.
+Best of 3 rounds, 60 seconds a round. Light attacks differ per fighter —
+Kira 5/4/8, Bruno 9/5/16, Vex 6/5/12 (startup/active/recovery frames) — with
+distinct reach, damage and hitstun, so a jab links into a second jab or a
+special. Specials have cooldowns (Kira 5s, Vex 6s, Bruno 7s) shown as a bar
+under each health bar. Blocking stops most damage (1 chip), hits cause
+hitstun, knockback, hitstop and screen shake, and a round ends by KO or by
+the timer, with the higher health winning; equal health at the bell is a
+drawn round and is replayed. Inputs pressed during stun, recovery or the
+round intro are buffered for 8 frames instead of being dropped.
+Single-player mode plays against a CPU opponent (easy / normal / hard —
+press 3 on the title screen to change) that approaches, strikes, blocks
+and jumps.
 
 ## Tech
 
 Vanilla JavaScript + Canvas 2D, no libraries. Hand-written engine split by
 job: `src/fighters.js` (roster + frame data), `src/game.js` (states, physics,
-combat, rounds), `src/render.js` (stage, fighters, HUD), `src/input.js`
+combat, rounds), `src/render.js` (stage, fighters, effects, HUD),
+`src/screens.js` (title, select, help, match-end screens), `src/input.js`
 (keyboard + touch), `src/ai.js` (CPU opponent), `src/audio.js`
 (synthesised WebAudio impacts). No network requests; all art is drawn in
 code and all sounds are synthesised.

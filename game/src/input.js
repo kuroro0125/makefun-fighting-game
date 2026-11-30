@@ -68,8 +68,10 @@ const Input = (function () {
     for (const k in touchPressed) touchPressed[k] = false;
   }
 
-  // Blocking = holding AWAY from the opponent.
+  // Blocking = holding AWAY from the opponent, or holding the BLK touch
+  // button (player 1 on phones).
   function blocking(player, facing) {
+    if (player === 0 && touchHeld['block']) return true;
     const away = facing === 1 ? 'left' : 'right';
     return held(player, away);
   }

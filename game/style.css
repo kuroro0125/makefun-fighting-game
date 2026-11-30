@@ -27,3 +27,20 @@ body {
   #touch { display: block; }
   #hint { display: none; }
 }
+/* Narrow / portrait screens: the canvas fills the width and the touch
+   cluster sits BELOW the floor line instead of overlaying the fighters,
+   so the fight and the HUD stay fully visible and legible. */
+@media (max-width: 760px) and (orientation: portrait), (max-aspect-ratio: 3/4) {
+  body { align-items: flex-start; overflow-y: auto; }
+  #wrap {
+    width: 100vw; max-height: none; aspect-ratio: auto;
+    display: flex; flex-direction: column;
+  }
+  #game { width: 100%; height: auto; aspect-ratio: 16 / 9; flex: none; }
+  #touch.on {
+    position: static; display: flex; justify-content: space-between;
+    align-items: center; padding: 12px 14px 4px; pointer-events: none;
+  }
+  .tcluster { position: static; }
+  .tcluster button { width: 56px; height: 56px; }
+}

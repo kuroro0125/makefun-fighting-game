@@ -15,7 +15,7 @@ const FIGHTERS = [
   {
     id: 'bruno', name: 'BRUNO', title: 'Stone Fist',
     color: '#ff7a3c', dark: '#8a3410', accent: '#ffd23c',
-    speed: 2.9, jump: 11.5, hp: 130, reach: 78, damage: 8, weight: 1.5,
+    speed: 2.9, jump: 11.5, hp: 115, reach: 78, damage: 8, weight: 1.5,
     height: 104, width: 52,
     special: { name: 'Quake Slam', kind: 'slam', damage: 17, range: 95, cooldown: 420, color: '#ff5a3c' },
     blurb: 'Heavy bruiser. Slow, huge hits, ground-shaking slam.',
@@ -34,11 +34,12 @@ const FIGHTERS = [
 
 // Per-fighter light-attack frame data: startup / active / recovery in 60fps
 // frames. Kira is fast with short recovery, Bruno is slow and punishable,
-// Vex sits between. Light hitstun (24f) beats every light total, so a jab
-// is plus on hit and links into a second jab or a special.
+// Vex sits between. Light hitstun is 24f; a jab is plus on hit by
+// 24 − (active + recovery), so Kira (+12) and Vex (+7) link into a second
+// jab or a special, and Bruno (+7 after his recovery was cut 16 → 12) too.
 const LIGHT_ATTACKS = {
   kira: { startup: 5, active: 4, recovery: 8, chip: 1, hitstun: 24, blockstun: 12 },
-  bruno: { startup: 9, active: 5, recovery: 16, chip: 1, hitstun: 24, blockstun: 12 },
+  bruno: { startup: 9, active: 5, recovery: 12, chip: 1, hitstun: 24, blockstun: 12 },
   vex: { startup: 6, active: 5, recovery: 12, chip: 1, hitstun: 24, blockstun: 12 },
 };
 // Back-compat alias used by older call sites: Kira's table.

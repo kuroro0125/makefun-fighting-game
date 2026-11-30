@@ -1,5 +1,11 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; background: #14090d; }
+/* Page background is the same sunset gradient as the stage, so on phones
+   the space around the arena reads as sky instead of dead black bars. */
+html, body {
+  height: 100%;
+  background: linear-gradient(180deg, #2b1055 0%, #7597de 45%, #ff9a5a 75%, #ff6b6b 100%);
+  background-attachment: fixed;
+}
 body {
   font-family: "Trebuchet MS", Verdana, sans-serif;
   color: #ffe9c9; display: flex; align-items: center; justify-content: center;
@@ -55,7 +61,8 @@ body {
   }
   .tcluster { position: static; }
   .tcluster button { width: 64px; height: 64px; }
-  /* Mute / pause drop below the canvas in portrait: at the side they
-     would cover the select cards' right-hand stats. */
-  #sysbtns { top: auto; bottom: -64px; right: 12px; flex-direction: row; }
+  /* Mute / pause sit in a row right under the canvas — a flex item of
+     the portrait column, just above the touch cluster — not floating in
+     the void below the buttons. */
+  #sysbtns { position: static; align-self: flex-end; margin: 8px 12px 0; flex-direction: row; }
 }

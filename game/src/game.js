@@ -1,5 +1,7 @@
 // Ember Clash engine: game states, fighter physics, combat, rounds and
 // the best-of-3 match flow. No libraries — plain canvas + requestAnimationFrame.
+// Screen drawing lives in screens.js; this file is states, physics, combat
+// and rounds only.
 'use strict';
 
 const EmberGame = (function () {
@@ -7,11 +9,13 @@ const EmberGame = (function () {
   const ctx = canvas.getContext('2d');
   const W = 960, H = 540, GROUND = 462;
   const ROUND_TIME = 60 * 60;
+  const BUFFER_FRAMES = 8; // inputs pressed while busy are held this long
 
   let state = 'title'; // title | select | fight | roundEnd | matchEnd
   let paused = false;
   let showHelp = false;
   let mode = 'versus'; // versus | cpu
+  let difficulty = 'normal'; // easy | normal | hard (CPU)
   let cpu = null;
   let cpuInput = { left: false, right: false, jump: false, attack: false, special: false, block: false };
   let fighters = [];
@@ -26,25 +30,26 @@ const EmberGame = (function () {
   let hitstop = 0;
   let shake = 0;
   let time = 0;
+  let frameNo = 0;
   let sel = [0, 1]; // selected fighter index per player
   let selLocked = [false, false];
   let selCursor = [0, 1];
   let winner = -1;
-  let lastTime = 0;
-  let frozen = false; // staged screenshot renders: draw but do not advance
+  let drawn = false; // the last round ended in a timer draw
+  let koSlow = 0; // slow-mo frames left after a KO
 
   function makeFighter(def, slot, x) {
     return {
       def, slot, x, y: GROUND, vx: 0, vy: 0, facing: slot === 0 ? 1 : -1,
       hp: def.hp, state: 'idle', stateTimer: 0, attack: null, hitDone: false,
-      specialCooldown: 0, flash: 0, onGround: true,
+      specialCooldown: 0, flash: 0, onGround: true, buffer: [],
     };
   }
 
   function startMatch() {
     fighters = [makeFighter(FIGHTERS[sel[0]], 0, 300), makeFighter(FIGHTERS[sel[1]], 1, 660)];
     projectiles = []; sparks = []; floats = [];
-    round = 1; wins = [0, 0]; winner = -1;
+    round = 1; wins = [0, 0]; winner = -1; drawn = false;
     startRound();
     state = 'fight';
   }
@@ -62,12 +67,13 @@ const EmberGame = (function () {
     for (const f of fighters) {
       f.y = GROUND; f.vx = 0; f.vy = 0; f.hp = f.def.hp;
       f.state = 'idle'; f.attack = null; f.specialCooldown = 0; f.flash = 0;
+      f.buffer = [];
     }
     projectiles = []; sparks = [];
     timer = ROUND_TIME;
     introTimer = 110;
     endTimer = 0;
-    hitstop = 0; shake = 0;
+    hitstop = 0; shake = 0; koSlow = 0; drawn = false;
     SoundFX.round();
   }
 
@@ -79,17 +85,48 @@ const EmberGame = (function () {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   }
 
-  function addSpark(x, y, color, size) {
-    sparks.push({ x, y, color: color || '#ffe066', size: size || 26, rot: Math.random() * Math.PI, life: 14, maxLife: 14 });
+  // Per-move hit effect for a fighter: Kira slashes, Bruno shakes the
+  // ground, Vex bursts into wisps.
+  function effectKind(f) {
+    if (f.def.id === 'kira') return 'slash';
+    if (f.def.id === 'bruno') return 'shock';
+    return 'wisp';
+  }
+
+  function addSpark(x, y, color, size, kind) {
+    const maxLife = kind === 'shock' ? 18 : kind === 'wisp' ? 16 : kind === 'guard' ? 12 : 14;
+    sparks.push({ x, y, color: color || '#ffe066', size: size || 26, kind: kind || 'star', rot: Math.random() * Math.PI, life: maxLife, maxLife });
   }
 
   function addFloat(x, y, text, color) {
     floats.push({ x, y, text, color: color || '#ffe9c9', life: 40 });
   }
 
+  // Input buffer: presses made while a fighter is busy (hitstun, blockstun,
+  // attack recovery, round intro, hitstop) are held for BUFFER_FRAMES and
+  // fired the moment the fighter is free, instead of being dropped.
+  function bufferInput(f, input) {
+    for (const a of ['jump', 'attack', 'special']) {
+      if (input[a]) {
+        f.buffer = f.buffer.filter((e) => e.action !== a);
+        f.buffer.push({ action: a, until: frameNo + BUFFER_FRAMES });
+      }
+    }
+  }
+
+  function consumeBuffer(f) {
+    const out = { jump: false, attack: false, special: false };
+    f.buffer = f.buffer.filter((e) => {
+      if (e.until < frameNo) return false;
+      out[e.action] = true;
+      return false;
+    });
+    return out;
+  }
+
   function startAttack(f, kind) {
     const spec = kind === 'special' ? f.def.special : null;
-    const data = kind === 'special' ? SPECIAL_DATA[spec.kind] : LIGHT_ATTACK;
+    const data = kind === 'special' ? SPECIAL_DATA[spec.kind] : LIGHT_ATTACKS[f.def.id];
     f.attack = { kind, data, frame: 0, specKind: spec ? spec.kind : null };
     f.state = 'attack';
     f.stateTimer = 0;
@@ -103,22 +140,32 @@ const EmberGame = (function () {
     if (kind === 'special' && spec.kind === 'slam') { f.vy = -6; f.y -= 2; }
   }
 
-  function applyHit(att, def, rawDamage, isChip) {
+  function applyHit(att, def, rawDamage, isChip, data, effect) {
+    // Stun and chip come from the move's own frame data, never hardcoded.
+    const d = data || (att.attack && att.attack.data) || SPECIAL_DATA.projectile;
     const blocking = def.state === 'block' && def.onGround;
+    const hx = def.x - att.facing * def.def.width / 2;
     if (blocking) {
-      def.hp = Math.max(1, def.hp - (isChip ? rawDamage : LIGHT_ATTACK.chip));
+      const chip = isChip ? rawDamage : d.chip;
+      def.hp = Math.max(1, def.hp - chip);
       def.state = 'blockstun';
-      def.stateTimer = def.attack && def.attack.kind === 'special' ? 16 : 8;
+      def.stateTimer = d.blockstun;
       def.vx = att.facing * 3.5;
-      addSpark(def.x - att.facing * def.def.width / 2, def.y - 60, '#7df9ff', 20);
+      addSpark(hx, def.y - 60, '#7df9ff', 22, 'guard');
+      addFloat(def.x, def.y - def.def.height - 12, 'BLOCK', '#7df9ff');
+      addFloat(def.x, def.y - def.def.height - 38, '-' + chip, '#7df9ff');
+      hitstop = 2;
+      shake = Math.max(shake, 3);
       SoundFX.block();
     } else {
       def.hp = Math.max(0, def.hp - rawDamage);
       def.state = 'hit';
-      def.stateTimer = att.attack && att.attack.kind === 'special' ? 24 : 14;
+      def.stateTimer = d.hitstun;
       def.vx = att.facing * (5.5 / def.def.weight);
       def.flash = 8;
-      addSpark(def.x - att.facing * def.def.width / 2, def.y - 62, '#ffe066', 30);
+      const kind = effect || (att.def ? effectKind(att) : 'wisp');
+      if (kind === 'shock') addSpark(def.x, GROUND, '#ff5a3c', 40, 'shock');
+      else addSpark(hx, def.y - 62, '#ffe066', 30, kind);
       addFloat(def.x, def.y - def.def.height - 12, '-' + rawDamage, '#ffb03c');
       hitstop = att.attack && att.attack.kind === 'special' ? 7 : 4;
       shake = att.attack && att.attack.kind === 'special' ? 9 : 5;
@@ -152,12 +199,13 @@ const EmberGame = (function () {
         if (input.left) { f.vx = -f.def.speed; f.state = 'walk'; }
         else if (input.right) { f.vx = f.def.speed; f.state = 'walk'; }
         else { f.vx = 0; if (f.onGround) f.state = 'idle'; }
-        if (input.jump && f.onGround) {
+        const buf = consumeBuffer(f);
+        if (buf.jump && f.onGround) {
           f.vy = -f.def.jump; f.onGround = false; f.state = 'jump';
           SoundFX.jump();
         }
-        if (input.attack && f.onGround) startAttack(f, 'light');
-        else if (input.special && f.onGround && f.specialCooldown <= 0) startAttack(f, 'special');
+        if (buf.attack && f.onGround) startAttack(f, 'light');
+        else if (buf.special && f.onGround && f.specialCooldown <= 0) startAttack(f, 'special');
       }
       if (f.state === 'block' && !wantBlock) f.state = 'idle';
     }
@@ -167,13 +215,15 @@ const EmberGame = (function () {
       a.frame++;
       const total = a.data.startup + a.data.active + a.data.recovery;
       if (a.frame >= a.data.startup && a.frame < a.data.startup + a.data.active && !f.hitDone) {
-        if (boxesOverlap(attackHitBox(f), bodyBox(foe))) {
+        // Projectile specials never land a melee hit: their damage comes
+        // from the travelling wisp alone (previously this double-hit).
+        if (a.specKind !== 'projectile' && boxesOverlap(attackHitBox(f), bodyBox(foe))) {
           f.hitDone = true;
           const dmg = a.kind === 'special' ? f.def.special.damage : f.def.damage;
           applyHit(f, foe, dmg, false);
           if (a.specKind === 'slam') {
             shake = 14; hitstop = 9;
-            addSpark(foe.x, GROUND, '#ff5a3c', 40);
+            addSpark(foe.x, GROUND, '#ff5a3c', 46, 'shock');
           }
         }
       }
@@ -188,7 +238,8 @@ const EmberGame = (function () {
       f.hitDone = false;
     }
 
-    // Physics.
+    // Physics. Kira's dash decays so it covers ~150px, not ~274px.
+    if (f.state === 'attack' && f.attack && f.attack.specKind === 'dash') f.vx *= 0.95;
     f.x += f.vx;
     if (!f.onGround || f.vy !== 0) {
       f.vy += 0.65;
@@ -206,8 +257,8 @@ const EmberGame = (function () {
       p.life--;
       const foe = fighters[1 - p.owner];
       if (boxesOverlap({ x: p.x - 14, y: p.y - 14, w: 28, h: 28 }, bodyBox(foe))) {
-        const fake = { facing: p.vx > 0 ? 1 : -1, slot: p.owner, attack: { kind: 'special' } };
-        applyHit(fake, foe, p.damage, false);
+        const fake = { facing: p.vx > 0 ? 1 : -1, slot: p.owner, attack: { kind: 'special', data: SPECIAL_DATA.projectile } };
+        applyHit(fake, foe, p.damage, false, SPECIAL_DATA.projectile, 'wisp');
         projectiles.splice(i, 1);
         continue;
       }
@@ -215,26 +266,27 @@ const EmberGame = (function () {
     }
   }
 
-  function endRound(winnerSlot) {
+  function endRound(winnerSlot, isDraw) {
+    if (isDraw) {
+      winner = -1;
+      drawn = true;
+      state = 'roundEnd';
+      endTimer = 150;
+      SoundFX.round();
+      return;
+    }
     winner = winnerSlot;
     wins[winnerSlot]++;
     state = 'roundEnd';
     endTimer = 150;
+    koSlow = 30; // brief slow-mo while the KO banner lands
+    fighters[1 - winnerSlot].state = 'fallen';
     SoundFX.ko();
     shake = 12;
-    addSpark(fighters[1 - winnerSlot].x, fighters[1 - winnerSlot].y - 60, '#ff5a3c', 46);
+    addSpark(fighters[1 - winnerSlot].x, fighters[1 - winnerSlot].y - 60, '#ff5a3c', 46, 'star');
   }
 
   function updateFight() {
-    if (introTimer > 0) { introTimer--; return; }
-    if (hitstop > 0) { hitstop--; return; }
-    timer--;
-    if (timer <= 0) {
-      const w = fighters[0].hp === fighters[1].hp ? (fighters[0].x > fighters[1].x ? 0 : 1)
-        : (fighters[0].hp > fighters[1].hp ? 0 : 1);
-      endRound(w);
-      return;
-    }
     const in0 = {
       left: Input.held(0, 'left'), right: Input.held(0, 'right'),
       jump: Input.wasPressed(0, 'jump'), attack: Input.wasPressed(0, 'attack'),
@@ -242,7 +294,7 @@ const EmberGame = (function () {
     };
     let in1;
     if (mode === 'cpu') {
-      cpu.update(fighters[1], fighters[0], cpuInput);
+      cpu.update(fighters[1], fighters[0], cpuInput, projectiles);
       in1 = {
         left: cpuInput.left, right: cpuInput.right,
         jump: cpuInput.jump, attack: cpuInput.attack, special: cpuInput.special,
@@ -257,6 +309,18 @@ const EmberGame = (function () {
         jump: Input.wasPressed(1, 'jump'), attack: Input.wasPressed(1, 'attack'),
         special: Input.wasPressed(1, 'special'), block: false,
       };
+    }
+    // Buffer first: presses during the intro, hitstop or stun still count.
+    bufferInput(fighters[0], in0);
+    bufferInput(fighters[1], in1);
+    if (introTimer > 0) { introTimer--; return; }
+    if (hitstop > 0) { hitstop--; return; }
+    timer--;
+    if (timer <= 0) {
+      // Equal health at the bell is a drawn round: replay it, no win.
+      if (fighters[0].hp === fighters[1].hp) { endRound(-1, true); return; }
+      endRound(fighters[0].hp > fighters[1].hp ? 0 : 1);
+      return;
     }
     updateFighter(fighters[0], fighters[1], in0);
     if (state !== 'fight') return;
@@ -281,12 +345,16 @@ const EmberGame = (function () {
   }
 
   function updateRoundEnd() {
-    endTimer--;
+    if (koSlow > 0) { koSlow--; endTimer -= 0.5; }
+    else endTimer--;
     if (shake > 0) shake *= 0.9;
     for (const s of sparks) s.life--;
     sparks = sparks.filter((s) => s.life > 0);
     if (endTimer <= 0) {
-      if (wins[winner] >= 2) {
+      if (drawn) {
+        startRound();
+        state = 'fight';
+      } else if (wins[winner] >= 2) {
         state = 'matchEnd';
         endTimer = 0;
       } else {
@@ -297,150 +365,56 @@ const EmberGame = (function () {
     }
   }
 
-  function drawSelect(ctx) {
-    Renderer.drawStage(ctx, time, 0, 0);
-    Renderer.centerText(ctx, 'CHOOSE YOUR FIGHTER', 90, 44, '#ffe9c9', true);
-    const cw = 250, gap = 40, total = cw * 3 + gap * 2, x0 = (W - total) / 2;
-    FIGHTERS.forEach((def, i) => {
-      const x = x0 + i * (cw + gap), y = 128;
-      ctx.fillStyle = 'rgba(20,10,16,0.72)';
-      ctx.fillRect(x, y, cw, 296);
-      ctx.strokeStyle = def.color;
-      ctx.lineWidth = 3;
-      ctx.strokeRect(x, y, cw, 296);
-      // Mini portrait: reuse the fighter drawing on a fake fighter object.
-      const fake = { def, x: x + cw / 2, y: 330, facing: 1, state: 'idle', slot: i, flash: 0 };
-      Renderer.drawFighter(ctx, fake, time);
-      ctx.textAlign = 'center';
-      ctx.font = 'bold 26px "Trebuchet MS", sans-serif';
-      ctx.fillStyle = def.color;
-      ctx.fillText(def.name, x + cw / 2, y + 36);
-      ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
-      ctx.fillStyle = '#ffe9c9';
-      ctx.fillText(def.title, x + cw / 2, y + 58);
-      ctx.font = '13px "Trebuchet MS", sans-serif';
-      ctx.fillStyle = '#d8c0a8';
-      wrapText(ctx, def.blurb, x + cw / 2, 352, cw - 24, 17);
-      ctx.font = 'bold 12px "Trebuchet MS", sans-serif';
-      ctx.fillStyle = '#ffd23c';
-      ctx.fillText('HP ' + def.hp + '  ·  SPD ' + def.speed.toFixed(1) + '  ·  ' + def.special.name, x + cw / 2, y + 282);
-      // Cursors.
-      if (selCursor[0] === i) {
-        ctx.strokeStyle = '#2fd4c4'; ctx.lineWidth = 5;
-        ctx.strokeRect(x - 8, y - 8, cw + 16, 312);
-        ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
-        ctx.fillStyle = '#2fd4c4';
-        ctx.fillText(selLocked[0] ? 'P1 LOCKED ✓' : 'P1 ◀ ▶ + F', x + cw / 2, y + 318);
-      }
-      if (selCursor[1] === i) {
-        ctx.strokeStyle = '#ff7a3c'; ctx.lineWidth = 5;
-        ctx.strokeRect(x - 14, y - 14, cw + 28, 324);
-        ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
-        ctx.fillStyle = '#ff7a3c';
-        ctx.fillText(selLocked[1] ? 'P2 LOCKED ✓' : 'P2 ◀ ▶ + K', x + cw / 2, y + 336);
-      }
-    });
-    Renderer.centerText(ctx, mode === 'cpu' ? 'P2 is the CPU — pick your fighter, P1!' : 'P1: A/D + F to lock in · P2: ←/→ + K to lock in', 505, 18, '#ffe9c9', false);
-  }
-
-  function wrapText(ctx, text, x, y, maxW, lh) {
-    const words = text.split(' ');
-    let line = '', yy = y;
-    for (const w of words) {
-      const test = line ? line + ' ' + w : w;
-      if (ctx.measureText(test).width > maxW && line) { ctx.fillText(line, x, yy); line = w; yy += lh; }
-      else line = test;
-    }
-    ctx.fillText(line, x, yy);
-  }
-
-  function drawTitle(ctx) {
-    Renderer.drawStage(ctx, time, 0, 0);
-    // Two demo fighters facing off at the edges, clear of the menu panel.
-    const fa = { def: FIGHTERS[0], x: 205, y: GROUND, facing: 1, state: 'idle', slot: 0, flash: 0 };
-    const fb = { def: FIGHTERS[1], x: 755, y: GROUND, facing: -1, state: 'idle', slot: 1, flash: 0 };
-    Renderer.drawFighter(ctx, fa, time);
-    Renderer.drawFighter(ctx, fb, time);
-    Renderer.centerText(ctx, 'EMBER CLASH', 150, 84, '#ffe066', true);
-    Renderer.centerText(ctx, 'A TWO-PLAYER FIGHTING GAME', 196, 24, '#ffe9c9', true);
-    Renderer.centerText(ctx, 'Best of 3 rounds · 60 seconds · Block by holding back', 240, 19, '#ffd9a0', false);
-    // Dark panel so the menu reads against the bright sunset.
-    ctx.fillStyle = 'rgba(12,6,10,0.62)';
-    ctx.fillRect(W / 2 - 260, 292, 520, 118);
-    ctx.strokeStyle = 'rgba(255,233,201,0.5)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(W / 2 - 260, 292, 520, 118);
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 26px "Trebuchet MS", sans-serif';
-    ctx.fillStyle = '#7df9ff';
-    ctx.fillText('[1]  VS CPU (single player)', W / 2, 330);
-    ctx.fillStyle = '#ff9a5a';
-    ctx.fillText('[2]  2 PLAYERS — one keyboard', W / 2, 372);
-    Renderer.centerText(ctx, 'Press 1 or 2 to begin', 440, 20, '#ffe9c9', false);
-    Renderer.centerText(ctx, 'P1: WASD move · F punch · G special      P2: Arrows · K punch · L special', 476, 16, '#ffe9c9', false);
-    Renderer.centerText(ctx, 'H help · P pause · M mute', 504, 15, '#ffe9c9', false);
-  }
-
-  function drawHelp(ctx) {
-    ctx.fillStyle = 'rgba(10,5,8,0.88)';
-    ctx.fillRect(0, 0, W, H);
-    Renderer.centerText(ctx, 'HOW TO PLAY', 80, 40, '#ffe066', true);
-    const lines = [
-      'PLAYER 1 — A/D move · W jump · F punch · G special · hold A (away) to block',
-      'PLAYER 2 — ←/→ move · ↑ jump · K punch · L special · hold ← (away) to block',
-      'First to win 2 rounds takes the match. 60-second rounds.',
-      'Blocking stops most damage (1 chip). Specials: Kira dashes, Bruno slams,',
-      'Vex hurls a fire wisp. Watch the SPC meter under each health bar.',
-      'Touch buttons on phones drive Player 1.',
-      '',
-      'ENTER start · P pause · H close this help · M mute · ESC title',
-    ];
-    ctx.font = '18px "Trebuchet MS", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffe9c9';
-    lines.forEach((l, i) => ctx.fillText(l, W / 2, 140 + i * 32));
-  }
-
   function draw() {
     const sx = shake > 0.5 ? (Math.random() - 0.5) * shake : 0;
     const sy = shake > 0.5 ? (Math.random() - 0.5) * shake : 0;
     ctx.clearRect(0, 0, W, H);
-    if (state === 'title') drawTitle(ctx);
-    else if (state === 'select') drawSelect(ctx);
-    else {
-      Renderer.drawStage(ctx, time, sx, sy);
+    if (state === 'title') {
+      Screens.drawTitle(ctx, { time, mode, difficulty });
+    } else if (state === 'select') {
+      Screens.drawSelect(ctx, { time, mode, difficulty, selCursor, selLocked });
+    } else {
+      const midX = fighters.length === 2 ? (fighters[0].x + fighters[1].x) / 2 : W / 2;
+      // The shake translates the whole fight layer — stage, fighters,
+      // projectiles and effects — not just the stage.
+      ctx.save();
+      ctx.translate(sx, sy);
+      Renderer.drawStage(ctx, time, 0, 0, midX);
       if (fighters.length === 2) {
-        Renderer.drawFighter(ctx, fighters[0], time);
-        Renderer.drawFighter(ctx, fighters[1], time);
+        if (state === 'matchEnd') {
+          // Re-centre both fighters so neither is cropped at the edge.
+          const wF = Object.assign({}, fighters[winner], { x: 360 });
+          const lF = Object.assign({}, fighters[1 - winner], { x: 600, state: 'fallen' });
+          Renderer.drawFighter(ctx, wF, time);
+          Renderer.drawFighter(ctx, lF, time);
+        } else {
+          Renderer.drawFighter(ctx, fighters[0], time);
+          Renderer.drawFighter(ctx, fighters[1], time);
+        }
         Renderer.drawProjectiles(ctx, projectiles);
         Renderer.drawEffects(ctx, sparks, floats);
+      }
+      ctx.restore();
+      // HUD stays put during the fight; on the victory screen it is hidden
+      // (no timer or round label over the result).
+      if (state !== 'matchEnd' && fighters.length === 2) {
         Renderer.drawHUD(ctx, { fighters, wins, round, timer });
       }
       if (state === 'fight' && introTimer > 0) {
         Renderer.centerText(ctx, introTimer > 55 ? 'ROUND ' + round : 'FIGHT!', 250, 64, introTimer > 55 ? '#ffe9c9' : '#ffe066', true);
       }
       if (state === 'roundEnd') {
-        Renderer.centerText(ctx, fighters[winner].def.name + ' TAKES ROUND ' + round, 220, 52, '#ffe066', true);
-        Renderer.centerText(ctx, wins[0] + ' — ' + wins[1], 280, 30, '#ffe9c9', false);
+        if (drawn) {
+          Renderer.centerText(ctx, 'DRAW!', 200, 76, '#7df9ff', true);
+          Renderer.centerText(ctx, 'ROUND REPLAY', 270, 40, '#ffe9c9', true);
+        } else {
+          Renderer.centerText(ctx, 'K.O.!', 200, 76, '#ff5a3c', true);
+          Renderer.centerText(ctx, fighters[winner].def.name + ' TAKES ROUND ' + round, 270, 40, '#ffe066', true);
+          Renderer.centerText(ctx, wins[0] + ' — ' + wins[1], 320, 30, '#ffe9c9', false);
+        }
       }
       if (state === 'matchEnd') {
-        ctx.fillStyle = 'rgba(10,5,8,0.55)';
-        ctx.fillRect(0, 0, W, H);
-        Renderer.centerText(ctx, 'VICTORY — ' + fighters[winner].def.name + ' WINS!', 190, 72, '#ffe066', true);
-        Renderer.centerText(ctx, 'Final score  ' + wins[0] + ' — ' + wins[1], 250, 26, '#ffe9c9', false);
-        // PLAY AGAIN button (clickable; also R key / Enter). Geometry is
-        // shared with the canvas click handler in start().
-        const bx = W / 2 - 130, by = 300, bw = 260, bh = 58;
-        ctx.fillStyle = '#ffe066';
-        ctx.fillRect(bx, by, bw, bh);
-        ctx.strokeStyle = '#1a0e14';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(bx, by, bw, bh);
-        ctx.textAlign = 'center';
-        ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
-        ctx.fillStyle = '#1a0e14';
-        ctx.fillText('PLAY AGAIN', W / 2, by + 39);
-        Renderer.centerText(ctx, 'R — RESTART MATCH  ·  ENTER rematch  ·  ESC title', 400, 20, '#c9a37e', false);
+        Screens.drawMatchEnd(ctx, { winnerName: fighters[winner].def.name, wins });
       }
     }
     if (paused && state === 'fight') {
@@ -449,10 +423,36 @@ const EmberGame = (function () {
       Renderer.centerText(ctx, 'PAUSED', 260, 56, '#ffe9c9', true);
       Renderer.centerText(ctx, 'P resume · H help · ESC title', 320, 20, '#c9a37e', false);
     }
-    if (showHelp) drawHelp(ctx);
+    if (showHelp) Screens.drawHelp(ctx);
+  }
+
+  function cycleDifficulty() {
+    const order = ['easy', 'normal', 'hard'];
+    difficulty = order[(order.indexOf(difficulty) + 1) % 3];
+    SoundFX.select();
+  }
+
+  function toSelect() {
+    state = 'select';
+    selLocked = [false, false];
+    selCursor = [0, 1];
+    SoundFX.select();
+  }
+
+  // Which player the next tap/keyboard pick belongs to on the select screen.
+  function currentSelectPlayer() {
+    if (mode === 'cpu') return 0;
+    return selLocked[0] ? 1 : 0;
+  }
+
+  function lockSelectPlayer(p) {
+    sel[p] = selCursor[p];
+    selLocked[p] = true;
+    SoundFX.select();
   }
 
   function update() {
+    frameNo++;
     time += 16;
     // Global keys.
     if (Input.anyPressed(['KeyM'])) SoundFX.toggleMute();
@@ -466,15 +466,17 @@ const EmberGame = (function () {
     if (paused) return;
 
     if (state === 'title') {
-      if (Input.anyPressed(['Digit1', 'Numpad1'])) { mode = 'cpu'; cpu = makeCPU('normal'); state = 'select'; selLocked = [false, false]; selCursor = [0, 1]; SoundFX.select(); }
-      if (Input.anyPressed(['Digit2', 'Numpad2', 'Enter'])) { mode = 'versus'; state = 'select'; selLocked = [false, false]; selCursor = [0, 1]; SoundFX.select(); }
+      if (Input.anyPressed(['Digit3', 'Numpad3'])) cycleDifficulty();
+      if (Input.anyPressed(['Digit1', 'Numpad1'])) { mode = 'cpu'; cpu = makeCPU(difficulty); toSelect(); }
+      if (Input.anyPressed(['Digit2', 'Numpad2', 'Enter'])) { mode = 'versus'; toSelect(); }
     } else if (state === 'select') {
+      if (Input.anyPressed(['Digit3', 'Numpad3'])) cycleDifficulty();
       if (Input.wasPressed(0, 'left')) selCursor[0] = (selCursor[0] + 2) % 3;
       if (Input.wasPressed(0, 'right')) selCursor[0] = (selCursor[0] + 1) % 3;
       if (Input.wasPressed(1, 'left')) selCursor[1] = (selCursor[1] + 2) % 3;
       if (Input.wasPressed(1, 'right')) selCursor[1] = (selCursor[1] + 1) % 3;
-      if (Input.wasPressed(0, 'attack')) { sel[0] = selCursor[0]; selLocked[0] = true; SoundFX.select(); }
-      if (Input.wasPressed(1, 'attack')) { sel[1] = selCursor[1]; selLocked[1] = true; SoundFX.select(); }
+      if (Input.wasPressed(0, 'attack')) lockSelectPlayer(0);
+      if (Input.wasPressed(1, 'attack')) lockSelectPlayer(1);
       if (mode === 'cpu' && selLocked[0] && !selLocked[1]) {
         sel[1] = Math.floor(Math.random() * 3);
         selLocked[1] = true;
@@ -491,77 +493,46 @@ const EmberGame = (function () {
 
   function loop(ts) {
     requestAnimationFrame(loop);
-    if (!frozen) update();
+    update();
     draw();
     Input.endFrame();
   }
 
-  // Screenshot hooks: ?shot=title|select|fight|ko stages a real render of the
-  // game for the maker's screenshots. ?mode=cpu preselects single-player.
-  function applyShotParam() {
-    const q = new URLSearchParams(location.search);
-    const shot = q.get('shot');
-    const m = q.get('mode');
-    if (m === 'cpu') { mode = 'cpu'; cpu = makeCPU('normal'); }
-    if (!shot) return;
-    if (shot === 'select') {
-      state = 'select'; selCursor = [0, 1]; selLocked = [false, false];
-    } else if (shot === 'fight' || shot === 'ko') {
-      sel = [0, 1];
-      startMatch();
-      introTimer = 0;
-      if (shot === 'fight') {
-        fighters[1].hp = 52;
-        fighters[0].x = 430; fighters[1].x = 520;
-        fighters[0].state = 'attack';
-        fighters[0].attack = { kind: 'light', data: LIGHT_ATTACK, frame: 8, specKind: null };
-        addSpark(505, 400, '#ffe066', 32);
-        sparks[0].life = 9999; sparks[0].maxLife = 9999;
-        addFloat(520, 340, '-6', '#d81e1e');
-        floats[0].life = 9999;
-        frozen = true; // hold this exact frame for the screenshot
-      } else {
-        // Stage a genuine match-end: play the real round flow twice so the
-        // HUD is consistent — ROUND 2, clock run down from 60, score 2–0.
-        endRound(0); // round 1 KO: wins [1,0], state roundEnd
-        round = 2;
-        startRound(); // round 2: fresh HP, timer back to 60
-        state = 'fight';
-        timer = 32 * 60; // final round ended with 32 seconds left on the clock
-        fighters[0].hp = 61; // winner took hits in round 2, like a real fight
-        fighters[1].hp = 0;
-        endRound(0); // round 2 KO: wins [2,0]
-        state = 'matchEnd';
-        endTimer = 0;
-      }
-    }
-  }
-
   function start() {
     Input.bindTouch();
-    // Clicking the PLAY AGAIN button on the match-end screen restarts.
-    // Button rect mirrors the one drawn in draw(): x 350..610, y 300..358
-    // in the 960x540 canvas space.
+    // Canvas taps: title rows choose the mode, select cards pick a fighter
+    // and LOCK confirms, PLAY AGAIN restarts from the match-end screen.
+    // All rects come from Screens so taps match what is drawn.
     canvas.addEventListener('click', (e) => {
-      if (state !== 'matchEnd') return;
       const r = canvas.getBoundingClientRect();
       const cx = (e.clientX - r.left) * (W / r.width);
       const cy = (e.clientY - r.top) * (H / r.height);
+      if (state === 'title') {
+        if (Screens.inRect(cx, cy, Screens.titleModeRect('cpu'))) {
+          mode = 'cpu'; cpu = makeCPU(difficulty); toSelect();
+        } else if (Screens.inRect(cx, cy, Screens.titleModeRect('versus'))) {
+          mode = 'versus'; toSelect();
+        }
+        return;
+      }
+      if (state === 'select') {
+        for (let i = 0; i < 3; i++) {
+          if (Screens.inRect(cx, cy, Screens.selectCardRect(i))) {
+            selCursor[currentSelectPlayer()] = i;
+            SoundFX.select();
+            return;
+          }
+        }
+        if (Screens.inRect(cx, cy, Screens.selectLockRect())) {
+          lockSelectPlayer(currentSelectPlayer());
+        }
+        return;
+      }
+      if (state !== 'matchEnd') return;
       if (cx >= W / 2 - 130 && cx <= W / 2 + 130 && cy >= 300 && cy <= 358) restartMatch();
     });
-    applyShotParam();
     requestAnimationFrame(loop);
   }
-
-  // Debug handle for headless play-testing (read-only state + forced input).
-  window.__ember = {
-    get state() { return state; },
-    get fighters() { return fighters; },
-    get wins() { return wins; },
-    get timer() { return timer; },
-    get mode() { return mode; },
-    startMatch, endRound, restartMatch,
-  };
 
   return { start };
 })();

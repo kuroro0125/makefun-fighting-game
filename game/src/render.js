@@ -109,20 +109,27 @@ const Renderer = (function () {
     const isHit = f.state === 'hit';
     const isBlock = f.state === 'block';
     const isFallen = f.state === 'fallen';
+    const isVictory = f.state === 'victory';
     const walkSwing = f.state === 'walk' ? Math.sin(t / 90 + f.slot * 2) * 9 : 0;
     const bob = f.state === 'idle' ? Math.sin(t / 300 + f.slot) * 2 : 0;
+    const bounce = isVictory ? -Math.abs(Math.sin(t / 170)) * 10 : 0;
     const crouch = isBlock ? 8 : 0;
     const flash = f.flash > 0;
     const body = flash ? '#ffffff' : def.color;
     const dark = flash ? '#dddddd' : def.dark;
+    // Per-side palette tint: P2 wears a hot-pink accent (set by the
+    // engine) instead of the fighter's own, so a mirror match stays
+    // readable. Match-end copies may also carry a scale (fallen loser).
+    const accent = f.tint || def.accent;
+    const sc = f.scale || 1;
 
     ctx.save();
-    ctx.translate(x, y + bob + crouch);
-    ctx.scale(facing, 1);
+    ctx.translate(x, y + bob + crouch + bounce);
+    ctx.scale(facing * sc, sc);
     // Shadow.
     ctx.fillStyle = 'rgba(0,0,0,0.35)';
     ctx.beginPath();
-    ctx.ellipse(0, -bob - crouch, w * 0.75, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -bob - crouch - bounce, w * 0.75, 7, 0, 0, Math.PI * 2);
     ctx.fill();
 
     if (isFallen) {
@@ -130,12 +137,25 @@ const Renderer = (function () {
       // space): two legs, torso, a flopped arm, head with headband and a
       // dizzy star — a recognisable body, not a grey bar.
       ctx.rotate(0.05);
+      if (f.bigFall) {
+        // Warm halo behind the body so the loser reads at a glance.
+        const hg = ctx.createRadialGradient(0, -12, 4, 0, -12, h * 0.62);
+        hg.addColorStop(0, 'rgba(255,224,102,0.30)');
+        hg.addColorStop(1, 'rgba(255,224,102,0)');
+        ctx.fillStyle = hg;
+        ctx.beginPath(); ctx.arc(0, -12, h * 0.62, 0, Math.PI * 2); ctx.fill();
+      }
       ctx.fillStyle = dark; // legs, stretched out
       ctx.fillRect(-h * 0.74, -13, h * 0.36, 7);
       ctx.fillRect(-h * 0.74, -4, h * 0.36, 7);
       ctx.fillStyle = body; // torso
       ctx.fillRect(-h * 0.40, -16, h * 0.74, 16);
-      ctx.fillStyle = def.accent; // belt
+      if (f.bigFall) {
+        // Contrasting outline on the torso.
+        ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 3;
+        ctx.strokeRect(-h * 0.40, -16, h * 0.74, 16);
+      }
+      ctx.fillStyle = accent; // belt
       ctx.fillRect(-h * 0.40, -6, h * 0.74, 4);
       ctx.fillStyle = dark; // arm flopped up from the chest
       ctx.fillRect(h * 0.02, -28, 7, 14);
@@ -143,13 +163,18 @@ const Renderer = (function () {
       ctx.beginPath(); ctx.arc(h * 0.05, -30, 6, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = body; // head
       ctx.beginPath(); ctx.arc(h * 0.44, -8, 13, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = def.accent; // headband
+      ctx.fillStyle = accent; // headband
       ctx.fillRect(h * 0.44 - 13, -20, 26, 5);
       ctx.fillStyle = '#1a0e14'; // closed eye
       ctx.fillRect(h * 0.44 - 2, -11, 8, 2);
       ctx.fillStyle = '#ffe066'; // dizzy star above the head
       ctx.beginPath();
-      ctx.arc(h * 0.44 + 2, -28, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.arc(h * 0.44 + 2, -28, f.bigFall ? 7 : 4, 0, Math.PI * 2); ctx.fill();
+      if (f.bigFall) {
+        // Two more large stars circling the head.
+        ctx.beginPath(); ctx.arc(h * 0.44 - 16, -36, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(h * 0.44 + 24, -38, 5, 0, Math.PI * 2); ctx.fill();
+      }
       ctx.restore();
       return;
     }
@@ -160,7 +185,7 @@ const Renderer = (function () {
     if (def.silhouette === 'bulky') {
       // BRUNO — wide torso, huge shoulders, oversized fists.
       const slam = atk && atk.specKind === 'slam';
-      const armUp = slam && atk.frame < atk.data.startup ? 1 : 0;
+      const armUp = isVictory || (slam && atk.frame < atk.data.startup) ? 1 : 0;
       const armDown = slam && active ? 1 : 0;
       ctx.fillStyle = dark; // thick legs
       ctx.fillRect(-w / 2 + 4 + walkSwing * 0.4, -34, 13, 34);
@@ -207,18 +232,18 @@ const Renderer = (function () {
       // Head + headband.
       ctx.fillStyle = body;
       ctx.beginPath(); ctx.arc(4, -92, 15, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = def.accent;
+      ctx.fillStyle = accent;
       ctx.fillRect(-11, -104, 30, 6);
     } else if (def.silhouette === 'hooded') {
       // VEX — cloak, hood, staff with a glowing orb, wisp trail.
       const sway = Math.sin(t / 240 + f.slot) * 3;
-      const thrust = ext; // staff lunges forward on attack
+      const thrust = isVictory ? 1 : ext; // staff raised high on victory
       // Wisp trail drifting behind her.
       for (let i = 0; i < 3; i++) {
         const wy = -58 - i * 14 + Math.sin(t / 200 + i * 2) * 5;
         const wx = -w / 2 - 8 - i * 14 - (f.state === 'walk' ? walkSwing * 0.3 : 0);
         ctx.globalAlpha = 0.55 - i * 0.15;
-        ctx.fillStyle = def.accent;
+        ctx.fillStyle = accent;
         ctx.beginPath(); ctx.arc(wx, wy, 6 - i, 0, Math.PI * 2); ctx.fill();
       }
       ctx.globalAlpha = 1;
@@ -237,7 +262,7 @@ const Renderer = (function () {
       ctx.beginPath(); ctx.arc(2, -h + 12, 13, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = body;
       ctx.beginPath(); ctx.arc(2, -h + 12, 13, Math.PI, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = def.accent;
+      ctx.fillStyle = accent;
       ctx.beginPath(); ctx.arc(-1, -h + 12, 2.4, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.arc(6, -h + 12, 2.4, 0, Math.PI * 2); ctx.fill();
       // Staff: vertical at rest, thrust forward on attack, orb flares.
@@ -249,7 +274,7 @@ const Renderer = (function () {
       const orbR = 5 + thrust * 4 + (active ? 3 : 0);
       const og = ctx.createRadialGradient(sx1, sy1, 1, sx1, sy1, orbR + 8);
       og.addColorStop(0, '#ffffff');
-      og.addColorStop(0.4, def.accent);
+      og.addColorStop(0.4, accent);
       og.addColorStop(1, 'rgba(125,249,255,0)');
       ctx.fillStyle = og;
       ctx.beginPath(); ctx.arc(sx1, sy1, orbR + 8, 0, Math.PI * 2); ctx.fill();
@@ -261,40 +286,58 @@ const Renderer = (function () {
       ctx.fillRect(w / 2 - 13 - walkSwing * 0.4, -34, 8, 34);
       ctx.fillStyle = body; // narrow torso
       ctx.fillRect(-w / 2 + 4, -h + 14, w - 8, 50);
-      ctx.fillStyle = def.accent; // sash
+      ctx.fillStyle = accent; // sash
       ctx.fillRect(-w / 2 + 4, -46, w - 8, 5);
       // Back arm.
       ctx.fillStyle = dark;
       ctx.fillRect(-w / 2 - 6, -h + 22, 10, 32);
-      // Front arm + fist, extended on attack.
-      ctx.fillStyle = dark;
-      ctx.fillRect(w / 2 - 4, -h + 22 + ext * 2, reach, 10);
-      ctx.fillStyle = body;
-      ctx.beginPath(); ctx.arc(w / 2 - 4 + reach, -h + 27 + ext * 2, 6, 0, Math.PI * 2); ctx.fill();
-      // Katana in the front hand: held low at rest, sweeping up through
-      // the active frames. Blade angle swings with the attack.
-      const hx = w / 2 - 4 + reach, hy = -h + 27 + ext * 2;
-      const ang = atk ? (-1.1 + (atk.frame / total) * 2.0) : -0.5;
-      const bx = hx + Math.cos(ang) * 46, by = hy + Math.sin(ang) * 46;
-      ctx.strokeStyle = '#f4f8ff';
-      ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(bx, by); ctx.stroke();
-      ctx.strokeStyle = dark;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(hx - Math.cos(ang) * 8, hy - Math.sin(ang) * 8); ctx.lineTo(hx, hy); ctx.stroke();
-      // Slash arc while the blade is active.
-      if (active) {
-        ctx.strokeStyle = 'rgba(255,224,102,0.9)';
-        ctx.lineWidth = 6;
-        ctx.beginPath(); ctx.arc(hx - 6, hy + 6, 56, -1.3, 0.7); ctx.stroke();
-        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(hx - 6, hy + 6, 46, -1.1, 0.5); ctx.stroke();
+      if (isVictory) {
+        // Victory: front arm raised high, katana pointing at the sky,
+        // with a sparkle above the blade.
+        ctx.fillStyle = dark;
+        ctx.fillRect(w / 2 - 2, -h - 4, 10, 30);
+        ctx.fillStyle = body;
+        ctx.beginPath(); ctx.arc(w / 2 + 3, -h - 8, 6, 0, Math.PI * 2); ctx.fill();
+        const hx = w / 2 + 3, hy = -h - 8;
+        ctx.strokeStyle = '#f4f8ff';
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(hx + 10, hy - 50); ctx.stroke();
+        ctx.strokeStyle = dark;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(hx - 2, hy + 8); ctx.lineTo(hx, hy); ctx.stroke();
+        ctx.fillStyle = '#ffe066';
+        ctx.beginPath(); ctx.arc(hx + 12, hy - 56, 4, 0, Math.PI * 2); ctx.fill();
+      } else {
+        // Front arm + fist, extended on attack.
+        ctx.fillStyle = dark;
+        ctx.fillRect(w / 2 - 4, -h + 22 + ext * 2, reach, 10);
+        ctx.fillStyle = body;
+        ctx.beginPath(); ctx.arc(w / 2 - 4 + reach, -h + 27 + ext * 2, 6, 0, Math.PI * 2); ctx.fill();
+        // Katana in the front hand: held low at rest, sweeping up through
+        // the active frames. Blade angle swings with the attack.
+        const hx = w / 2 - 4 + reach, hy = -h + 27 + ext * 2;
+        const ang = atk ? (-1.1 + (atk.frame / total) * 2.0) : -0.5;
+        const bx = hx + Math.cos(ang) * 46, by = hy + Math.sin(ang) * 46;
+        ctx.strokeStyle = '#f4f8ff';
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.strokeStyle = dark;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(hx - Math.cos(ang) * 8, hy - Math.sin(ang) * 8); ctx.lineTo(hx, hy); ctx.stroke();
+        // Slash arc while the blade is active.
+        if (active) {
+          ctx.strokeStyle = 'rgba(255,224,102,0.9)';
+          ctx.lineWidth = 6;
+          ctx.beginPath(); ctx.arc(hx - 6, hy + 6, 56, -1.3, 0.7); ctx.stroke();
+          ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.arc(hx - 6, hy + 6, 46, -1.1, 0.5); ctx.stroke();
+        }
       }
       // Head + headband with fluttering tails.
       ctx.fillStyle = body;
       ctx.beginPath(); ctx.arc(2, -h + 4, 13, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = def.accent;
+      ctx.fillStyle = accent;
       ctx.fillRect(-11, -h - 6, 26, 5);
       ctx.fillRect(-18, -h - 2, 8, 18 + Math.sin(t / 120) * 4);
     }
@@ -421,11 +464,20 @@ const Renderer = (function () {
     ctx.globalAlpha = 1;
   }
 
-  function bar(ctx, x, y, w, h, frac, color, flip) {
+  function bar(ctx, x, y, w, h, frac, color, flip, ghostFrac) {
     ctx.fillStyle = 'rgba(0,0,0,0.65)';
     ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
     ctx.fillStyle = '#3a0d0d';
     ctx.fillRect(x, y, w, h);
+    // Ghost drain: a pale trailing bar shows where the health was a
+    // moment ago, so damage reads as a drain instead of a snap.
+    const gf = ghostFrac === undefined ? frac : ghostFrac;
+    if (gf > frac) {
+      const gw = Math.max(0, w * gf);
+      ctx.fillStyle = 'rgba(255,233,201,0.9)';
+      if (flip) ctx.fillRect(x + w - gw, y, gw, h);
+      else ctx.fillRect(x, y, gw, h);
+    }
     const fw = Math.max(0, w * frac);
     const grad = ctx.createLinearGradient(x, y, x + w, y);
     grad.addColorStop(0, color);
@@ -467,8 +519,8 @@ const Renderer = (function () {
     ctx.fillText(b.def.name, W - 24, 30);
     ctx.font = '15px "Trebuchet MS", sans-serif';
     ctx.fillText(b.def.title, W - 24, 50);
-    bar(ctx, 24, 58, 380, 20, a.hp / a.def.hp, a.def.color, false);
-    bar(ctx, W - 404, 58, 380, 20, b.hp / b.def.hp, b.def.color, true);
+    bar(ctx, 24, 58, 380, 20, a.hp / a.def.hp, a.def.color, false, a.ghostHp / a.def.hp);
+    bar(ctx, W - 404, 58, 380, 20, b.hp / b.def.hp, b.def.color, true, b.ghostHp / b.def.hp);
     // Special cooldown as a real bar under each health bar.
     cooldownBar(ctx, 24, 82, 380, a, false);
     cooldownBar(ctx, W - 404, 82, 380, b, true);
@@ -484,6 +536,24 @@ const Renderer = (function () {
       ctx.beginPath(); ctx.arc(40 + i * 26, 122, 9, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = i < game.wins[1] ? '#ffe066' : 'rgba(255,255,255,0.25)';
       ctx.beginPath(); ctx.arc(W - 40 - i * 26, 122, 9, 0, Math.PI * 2); ctx.fill();
+    }
+    // Combo counter: "N HITS" under each side's pips while the link
+    // window is still running.
+    ctx.font = 'bold 20px "Trebuchet MS", sans-serif';
+    ctx.lineWidth = 6;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#1a0e14';
+    if (a.combo >= 2) {
+      ctx.textAlign = 'left';
+      ctx.strokeText(a.combo + ' HITS', 24, 150);
+      ctx.fillStyle = '#ffe066';
+      ctx.fillText(a.combo + ' HITS', 24, 150);
+    }
+    if (b.combo >= 2) {
+      ctx.textAlign = 'right';
+      ctx.strokeText(b.combo + ' HITS', W - 24, 150);
+      ctx.fillStyle = '#ffe066';
+      ctx.fillText(b.combo + ' HITS', W - 24, 150);
     }
     // Timer.
     ctx.textAlign = 'center';

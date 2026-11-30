@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Ember Clash — Two-Player Fighting Game</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="960" height="540"></canvas>
+  <div id="touch" aria-hidden="true">
+    <div class="tcluster left">
+      <button data-k="left" type="button">◀</button>
+      <button data-k="right" type="button">▶</button>
+      <button data-k="jump" type="button">▲</button>
+    </div>
+    <div class="tcluster right">
+      <button data-k="block" type="button">BLK</button>
+      <button data-k="special" type="button">SPC</button>
+      <button data-k="attack" type="button">ATK</button>
+    </div>
+  </div>
+  <div id="hint">P1: WASD + F attack / G special &nbsp;·&nbsp; P2: Arrows + K attack / L special &nbsp;·&nbsp; Enter: start &nbsp;·&nbsp; H: help &nbsp;·&nbsp; P: pause</div>
+</div>
+<script src="src/audio.js"></script>
+<script src="src/fighters.js"></script>
+<script src="src/input.js"></script>
+<script src="src/ai.js"></script>
+<script src="src/render.js"></script>
+<script src="src/game.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>

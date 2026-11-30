@@ -130,7 +130,9 @@ const Screens = (function () {
           ctx.fillStyle = '#2fd4c4';
           ctx.fillText(s.selLocked[0] ? 'P1 LOCKED ✓' : 'P1 ◀ ▶ + F', x + r.w - 16, y + 88);
         }
-        if (s.selCursor[1] === i) {
+        // In CPU mode there is no P2: hide the P2 cursor, outline and key
+        // hints entirely (P2 is the CPU and is picked randomly).
+        if (s.mode !== 'cpu' && s.selCursor[1] === i) {
           ctx.strokeStyle = '#ff7a3c'; ctx.lineWidth = 5;
           ctx.strokeRect(x - 6, y - 6, r.w + 12, r.h + 12);
           ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
@@ -163,7 +165,9 @@ const Screens = (function () {
         ctx.fillStyle = '#2fd4c4';
         ctx.fillText(s.selLocked[0] ? 'P1 LOCKED ✓' : 'P1 ◀ ▶ + F', x + cw / 2, y + 296);
       }
-      if (s.selCursor[1] === i) {
+      // In CPU mode there is no P2: hide the P2 cursor, outline and key
+      // hints entirely (P2 is the CPU and is picked randomly).
+      if (s.mode !== 'cpu' && s.selCursor[1] === i) {
         ctx.strokeStyle = '#ff7a3c'; ctx.lineWidth = 5;
         ctx.strokeRect(x - 14, y - 14, cw + 28, 308);
         ctx.font = 'bold 15px "Trebuchet MS", sans-serif';

@@ -12,5 +12,21 @@
   }
   window.addEventListener('resize', syncTouch);
   syncTouch();
+  // On-screen mute / pause buttons (touch players have no M / P keys).
+  // The engine hides the touch cluster outside the fight; these stay
+  // available on every screen.
+  const muteBtn = document.getElementById('muteBtn');
+  if (muteBtn) {
+    muteBtn.addEventListener('click', () => {
+      SoundFX.unlock();
+      const m = SoundFX.toggleMute();
+      muteBtn.textContent = m ? '✕' : '♪';
+      muteBtn.classList.toggle('muted', m);
+    });
+  }
+  const pauseBtn = document.getElementById('pauseBtn');
+  if (pauseBtn) {
+    pauseBtn.addEventListener('click', () => EmberGame.togglePause());
+  }
   EmberGame.start();
 })();

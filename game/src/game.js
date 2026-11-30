@@ -71,7 +71,7 @@ const EmberGame = (function () {
     }
     projectiles = []; sparks = [];
     timer = ROUND_TIME;
-    introTimer = 110;
+    introTimer = 75;
     endTimer = 0;
     hitstop = 0; shake = 0; koSlow = 0; drawn = false;
     SoundFX.round();
@@ -99,7 +99,7 @@ const EmberGame = (function () {
   }
 
   function addFloat(x, y, text, color) {
-    floats.push({ x, y, text, color: color || '#ffe9c9', life: 40 });
+    floats.push({ x, y, text, color: color || '#ffe9c9', life: 40, maxLife: 40 });
   }
 
   // Input buffer: presses made while a fighter is busy (hitstun, blockstun,
@@ -147,7 +147,9 @@ const EmberGame = (function () {
     const hx = def.x - att.facing * def.def.width / 2;
     if (blocking) {
       const chip = isChip ? rawDamage : d.chip;
-      def.hp = Math.max(1, def.hp - chip);
+      // Chip damage can finish a fighter: holding block at 1 HP is a
+      // losing plan, not a way to stall out the round.
+      def.hp = Math.max(0, def.hp - chip);
       def.state = 'blockstun';
       def.stateTimer = d.blockstun;
       def.vx = att.facing * 3.5;
@@ -169,7 +171,8 @@ const EmberGame = (function () {
       addFloat(def.x, def.y - def.def.height - 12, '-' + rawDamage, '#ffb03c');
       hitstop = att.attack && att.attack.kind === 'special' ? 7 : 4;
       shake = att.attack && att.attack.kind === 'special' ? 9 : 5;
-      SoundFX.hit(att.attack && att.attack.kind === 'special');
+      if (att.attack && att.attack.specKind === 'slam') SoundFX.slam();
+      else SoundFX.hit(att.attack && att.attack.kind === 'special');
     }
     if (def.hp <= 0) endRound(att.slot);
   }
@@ -178,6 +181,19 @@ const EmberGame = (function () {
     const reach = f.attack.kind === 'special' ? f.def.special.range : f.def.reach;
     const x0 = f.facing === 1 ? f.x : f.x - reach;
     return { x: x0, y: f.y - f.def.height + 8, w: reach, h: 62 };
+  }
+
+  // Fire whatever the input buffer holds (jump / attack / special), the
+  // same way whether the fighter was walking or blocking: an action
+  // pressed while holding block fires instead of being swallowed.
+  function fireBuffered(f) {
+    const buf = consumeBuffer(f);
+    if (buf.jump && f.onGround) {
+      f.vy = -f.def.jump; f.onGround = false; f.state = 'jump';
+      SoundFX.jump();
+    }
+    if (buf.attack && f.onGround) startAttack(f, 'light');
+    else if (buf.special && f.onGround && f.specialCooldown <= 0) startAttack(f, 'special');
   }
 
   function updateFighter(f, foe, input) {
@@ -195,17 +211,12 @@ const EmberGame = (function () {
       const wantBlock = input.block || Input.blocking(f.slot, f.facing);
       if (wantBlock && f.onGround) {
         f.state = 'block';
+        fireBuffered(f);
       } else {
         if (input.left) { f.vx = -f.def.speed; f.state = 'walk'; }
         else if (input.right) { f.vx = f.def.speed; f.state = 'walk'; }
         else { f.vx = 0; if (f.onGround) f.state = 'idle'; }
-        const buf = consumeBuffer(f);
-        if (buf.jump && f.onGround) {
-          f.vy = -f.def.jump; f.onGround = false; f.state = 'jump';
-          SoundFX.jump();
-        }
-        if (buf.attack && f.onGround) startAttack(f, 'light');
-        else if (buf.special && f.onGround && f.specialCooldown <= 0) startAttack(f, 'special');
+        fireBuffered(f);
       }
       if (f.state === 'block' && !wantBlock) f.state = 'idle';
     }
@@ -267,6 +278,14 @@ const EmberGame = (function () {
   }
 
   function endRound(winnerSlot, isDraw) {
+    // Nothing from the fight may survive onto the banner / victory screen:
+    // stale damage floats, sparks and projectiles freeze there otherwise
+    // (their decay only runs inside updateFight).
+    projectiles = []; sparks = []; floats = [];
+    // The loser's hit-flash only decrements inside updateFighter, which
+    // never runs in roundEnd/matchEnd — reset it here or the loser stays
+    // white/grey on the victory screen.
+    for (const f of fighters) f.flash = 0;
     if (isDraw) {
       winner = -1;
       drawn = true;
@@ -280,6 +299,9 @@ const EmberGame = (function () {
     state = 'roundEnd';
     endTimer = 150;
     koSlow = 30; // brief slow-mo while the KO banner lands
+    fighters[winnerSlot].state = 'idle';
+    fighters[winnerSlot].attack = null;
+    fighters[winnerSlot].vx = 0; fighters[winnerSlot].vy = 0;
     fighters[1 - winnerSlot].state = 'fallen';
     SoundFX.ko();
     shake = 12;
@@ -355,8 +377,12 @@ const EmberGame = (function () {
         startRound();
         state = 'fight';
       } else if (wins[winner] >= 2) {
+        // Clear any lingering effects before the victory screen draws.
+        projectiles = []; sparks = []; floats = [];
+        for (const f of fighters) f.flash = 0;
         state = 'matchEnd';
         endTimer = 0;
+        SoundFX.win();
       } else {
         round++;
         startRound();
@@ -382,9 +408,10 @@ const EmberGame = (function () {
       Renderer.drawStage(ctx, time, 0, 0, midX);
       if (fighters.length === 2) {
         if (state === 'matchEnd') {
-          // Re-centre both fighters so neither is cropped at the edge.
-          const wF = Object.assign({}, fighters[winner], { x: 360 });
-          const lF = Object.assign({}, fighters[1 - winner], { x: 600, state: 'fallen' });
+          // Re-centre both fighters well clear of the buttons and the
+          // restart line: winner left, loser right, both on the floor.
+          const wF = Object.assign({}, fighters[winner], { x: 160, facing: 1, state: 'idle', flash: 0 });
+          const lF = Object.assign({}, fighters[1 - winner], { x: 800, facing: -1, state: 'fallen', flash: 0 });
           Renderer.drawFighter(ctx, wF, time);
           Renderer.drawFighter(ctx, lF, time);
         } else {
@@ -401,7 +428,7 @@ const EmberGame = (function () {
         Renderer.drawHUD(ctx, { fighters, wins, round, timer });
       }
       if (state === 'fight' && introTimer > 0) {
-        Renderer.centerText(ctx, introTimer > 55 ? 'ROUND ' + round : 'FIGHT!', 250, 64, introTimer > 55 ? '#ffe9c9' : '#ffe066', true);
+        Renderer.centerText(ctx, introTimer > 38 ? 'ROUND ' + round : 'FIGHT!', 250, 64, introTimer > 38 ? '#ffe9c9' : '#ffe066', true);
       }
       if (state === 'roundEnd') {
         if (drawn) {
@@ -429,6 +456,10 @@ const EmberGame = (function () {
   function cycleDifficulty() {
     const order = ['easy', 'normal', 'hard'];
     difficulty = order[(order.indexOf(difficulty) + 1) % 3];
+    // The CPU object is built from the difficulty at match start, so
+    // rebuild it here — otherwise pressing 3 on the select screen only
+    // changes the label and the next match still uses the old CPU.
+    if (mode === 'cpu') cpu = makeCPU(difficulty);
     SoundFX.select();
   }
 
@@ -454,6 +485,10 @@ const EmberGame = (function () {
   function update() {
     frameNo++;
     time += 16;
+    // Touch buttons only drive the fight: hide them on title / select /
+    // victory, where they sit visible-but-dead.
+    const touchEl = document.getElementById('touch');
+    if (touchEl) touchEl.classList.toggle('in-fight', state === 'fight');
     // Global keys.
     if (Input.anyPressed(['KeyM'])) SoundFX.toggleMute();
     if (Input.anyPressed(['KeyH'])) { showHelp = !showHelp; SoundFX.select(); }
@@ -488,6 +523,7 @@ const EmberGame = (function () {
       updateRoundEnd();
     } else if (state === 'matchEnd') {
       if (Input.anyPressed(['Enter', 'NumpadEnter', 'KeyR'])) restartMatch();
+      if (Input.anyPressed(['KeyC'])) toSelect();
     }
   }
 
@@ -529,10 +565,16 @@ const EmberGame = (function () {
         return;
       }
       if (state !== 'matchEnd') return;
-      if (cx >= W / 2 - 130 && cx <= W / 2 + 130 && cy >= 300 && cy <= 358) restartMatch();
+      if (Screens.inRect(cx, cy, Screens.matchEndButtonRect('again'))) restartMatch();
+      else if (Screens.inRect(cx, cy, Screens.matchEndButtonRect('change'))) toSelect();
     });
     requestAnimationFrame(loop);
   }
 
-  return { start };
+  // On-screen pause button (touch players have no P key).
+  function togglePause() {
+    if (state === 'fight' || state === 'roundEnd') paused = !paused;
+  }
+
+  return { start, togglePause };
 })();
